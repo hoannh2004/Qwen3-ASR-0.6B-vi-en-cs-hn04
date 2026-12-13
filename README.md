@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://huggingface.co/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Model-FFD21E" alt="Hugging Face Model"></a>
   &nbsp;
-  <a href="https://colab.research.google.com/github/hoannh2004/qwen3-asr-vi/blob/main/notebooks/colab_demo.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Demo trên Colab"></a>
+  <a href="https://colab.research.google.com/github/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04/blob/main/notebooks/colab_demo.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Demo trên Colab"></a>
   &nbsp;
   <img src="https://img.shields.io/badge/params-0.6B-005CED" alt="0.6B tham số">
   &nbsp;
@@ -13,7 +13,7 @@
   &nbsp;
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
   &nbsp;
-  <a href="https://github.com/hoannh2004/qwen3-asr-vi/actions/workflows/ci.yml"><img src="https://github.com/hoannh2004/qwen3-asr-vi/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04/actions/workflows/ci.yml"><img src="https://github.com/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
 Fine-tune [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) để nhận dạng **tiếng Việt có chen tiếng Anh**
@@ -23,8 +23,8 @@ với [campplus-vi-spk](https://github.com/hoannh2004/campplus-vi-spk) (speaker 
 | | Link |
 |---|---|
 | Model (model card có bảng kết quả) | [hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04](https://huggingface.co/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04) |
-| Chạy thử model: tải file lên, ghi âm, Gradio (GPU T4 miễn phí) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/hoannh2004/qwen3-asr-vi/blob/main/notebooks/colab_demo.ipynb) — [`notebooks/colab_demo.ipynb`](notebooks/colab_demo.ipynb) |
-| Trọn quy trình fine-tune trên Colab (L4/A100) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/hoannh2004/qwen3-asr-vi/blob/main/notebooks/colab_finetune.ipynb) — [`notebooks/colab_finetune.ipynb`](notebooks/colab_finetune.ipynb) |
+| Chạy thử model: tải file lên, ghi âm, Gradio (GPU T4 miễn phí) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04/blob/main/notebooks/colab_demo.ipynb) — [`notebooks/colab_demo.ipynb`](notebooks/colab_demo.ipynb) |
+| Trọn quy trình fine-tune trên Colab (L4/A100) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04/blob/main/notebooks/colab_finetune.ipynb) — [`notebooks/colab_finetune.ipynb`](notebooks/colab_finetune.ipynb) |
 | Fine-tune trên server GPU, Kaggle hoặc Docker | [Môi trường chạy](#môi-trường-chạy) bên dưới |
 | Dữ liệu họp | dataset private trên Hugging Face, không công khai (dữ liệu giọng nói cá nhân) |
 
@@ -147,7 +147,7 @@ nhân chỉ dùng để sinh transcript và chạy thử model. Dataset họp l�
 | Server GPU (venv) | `bash scripts/setup.sh` | `bash scripts/smoke_test.sh --hf hoannh2004/vi-spk-data` | `bash scripts/finetune.sh --hf hoannh2004/vi-spk-data` |
 | conda / mamba | `conda env create -f environment.yml` | `python -m qwen3_asr_vi.pipeline --smoke --hf hoannh2004/vi-spk-data` | `python -m qwen3_asr_vi.pipeline --hf hoannh2004/vi-spk-data` |
 | Docker + GPU NVIDIA | `docker compose build` (cần [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/)) | `docker compose run --rm finetune --smoke --hf hoannh2004/vi-spk-data` | `docker compose run --rm finetune --hf hoannh2004/vi-spk-data` |
-| Google Colab | mở [`colab_finetune.ipynb`](https://colab.research.google.com/github/hoannh2004/qwen3-asr-vi/blob/main/notebooks/colab_finetune.ipynb), secret `HF` | `QUICK_TEST = True` | chạy các ô từ trên xuống |
+| Google Colab | mở [`colab_finetune.ipynb`](https://colab.research.google.com/github/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04/blob/main/notebooks/colab_finetune.ipynb), secret `HF` | `QUICK_TEST = True` | chạy các ô từ trên xuống |
 | Kaggle (GPU, bật Internet) | clone repo vào `/tmp`, `pip install -e ".[all]"` | như server GPU | như server GPU |
 
 - **Nơi lưu kết quả**: `exp_dir` trong cấu hình (`exp/qwen3_asr_vi_v3`), đổi bằng `--set exp_dir=...` hoặc `--exp-dir`.
@@ -180,7 +180,7 @@ Host colab
 ```
 
 ```bash
-ssh colab 'git clone -q https://github.com/hoannh2004/qwen3-asr-vi.git /content/qwen3-asr-vi && pip install -q -e "/content/qwen3-asr-vi[all]"'
+ssh colab 'git clone -q https://github.com/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04.git /content/qwen3-asr-vi && pip install -q -e "/content/qwen3-asr-vi[all]"'
 ssh colab 'cd /content/qwen3-asr-vi && nohup setsid bash scripts/finetune.sh --hf hoannh2004/vi-spk-data >/dev/null 2>&1 </dev/null &'
 ```
 

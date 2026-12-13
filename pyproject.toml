@@ -32,7 +32,7 @@ all = ["qwen3-asr-vi[train,data]"]
 
 [project.urls]
 Homepage = "https://huggingface.co/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"
-Repository = "https://github.com/hoannh2004/qwen3-asr-vi"
+Repository = "https://github.com/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"
 
 [project.scripts]
 qwen3-asr-vi = "qwen3_asr_vi.inference.transcribe:main"

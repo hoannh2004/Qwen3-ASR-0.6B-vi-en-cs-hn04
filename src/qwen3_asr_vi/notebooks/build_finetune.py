@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from qwen3_asr_vi.notebooks.build_demo import BASE_MODEL, HF_MODEL_REPO, code, md, write_notebook
 
-REPO_URL = "https://github.com/hoannh2004/qwen3-asr-vi.git"
+REPO_URL = "https://github.com/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04.git"
 REPO_REF = "main"
 WORK = "/content/qwen3-asr-vi"
 HF_DATA_REPO = "hoannh2004/vi-spk-data"   # dataset PRIVATE của campplus-vi-spk: vi_spk_data_flac.tar, asr/transcripts.tsv
@@ -26,7 +26,7 @@ Chạy lần lượt từ trên xuống (Runtime → Change runtime type → **L
 không có bf16 nên train fp16 trên trọng số fp32 với Adam 8-bit):
 
 1. **Cấu hình**, rồi ô **token Hugging Face** (Colab Secrets 🔑, bật *Notebook access*), phải **bấm chạy bằng tay**.
-2. **Code**: clone [qwen3-asr-vi]({REPO_URL.removesuffix('.git')}) và `pip install -e .`.
+2. **Code**: clone [Qwen3-ASR-0.6B-vi-en-cs-hn04]({REPO_URL.removesuffix('.git')}) và `pip install -e .`.
 3. **Dữ liệu**: hội thoại họp (dataset private `{HF_DATA_REPO}`, 55.6k lượt nói, ~58 giờ, 600 giọng, chia theo speaker)
    và dữ liệu công khai để trộn vào train (VIVOS, Common Voice, FLEURS vi/en, ViEn-CS).
 4. **Mốc so sánh**: WER của model gốc trên test họp.

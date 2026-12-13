@@ -4,7 +4,7 @@ title: "qwen3-asr-vi: Qwen3-ASR-0.6B fine-tuned for Vietnamese speech with Engli
 type: software
 authors:
   - alias: hoannh2004
-repository-code: "https://github.com/hoannh2004/qwen3-asr-vi"
+repository-code: "https://github.com/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"
 url: "https://huggingface.co/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"
 license: Apache-2.0
 date-released: 2026-12-10
