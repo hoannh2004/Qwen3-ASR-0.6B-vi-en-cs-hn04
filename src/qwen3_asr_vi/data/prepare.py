@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sinh train/val/test.jsonl cho Qwen3-ASR từ transcripts.tsv (build_transcripts.py) và thư mục audio raw/.
+"""Sinh train/val/test.jsonl cho Qwen3-ASR từ transcripts.tsv (data.transcripts) và thư mục audio raw/.
 
 Mỗi dòng: {"audio": <đường dẫn tuyệt đối>, "text": "language Vietnamese<asr_text><transcript>", "duration": giây}.
 Audio tìm theo cột path, thử lần lượt .flac rồi .wav (tar trên HF là FLAC, máy local là WAV).
@@ -8,7 +8,7 @@ Split giữ như CAM++ (theo speaker). Speaker val/test không có trong train n
 một số câu giống hệt nhau xuất hiện ở cả train và test. Mặc định bỏ khỏi train các câu có text (đã chuẩn hoá) trùng
 với val/test, để WER trên test không bị đẹp nhờ học thuộc câu. Thêm cờ --keep-overlap để giữ lại.
 
-    python scripts/make_jsonl.py --transcripts data/transcripts.tsv --raw-dir data/raw --out-dir data/asr
+    python -m qwen3_asr_vi.data.prepare --transcripts data/transcripts.tsv --raw-dir data/raw --out-dir data/asr
 """
 from __future__ import annotations
 
@@ -16,38 +16,12 @@ import argparse
 import collections
 import csv
 import json
-import re
 import sys
-import unicodedata
 from pathlib import Path
 
+from qwen3_asr_vi.core.text import make_label, norm_text
+
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))   # Windows: C long 32 bit
-
-
-def norm_text(s: str) -> str:
-    """Chuẩn hoá để so khớp/tính WER: NFC, chữ thường, bỏ dấu câu, gộp khoảng trắng."""
-    s = unicodedata.normalize("NFC", s).lower()
-    s = re.sub(r"[^\w\s%]", " ", s)
-    return " ".join(s.split())
-
-
-def norm_wer(s: str, language: str = "Vietnamese") -> str:
-    """Chuẩn hoá để tính WER: như norm_text, thêm đổi số viết bằng chữ số sang chữ (num2words), để "98" và
-    "chín mươi tám" khớp nhau (tiếng Anh: năm 1100-2099 đọc kiểu "nineteen ninety"). Không có num2words thì giữ số."""
-    s = unicodedata.normalize("NFC", s)
-    en = language == "English"
-    try:
-        from num2words import num2words
-    except ImportError:
-        return norm_text(s)
-    lang = "en" if en else "vi"
-    if en:   # năm đứng riêng (không thuộc 1,250 hay 3.1415)
-        s = re.sub(r"(?<![\d,.])(1[1-9]\d\d|20\d\d)(?![\d]|[,.]\d)",
-                   lambda m: " " + num2words(int(m.group()), lang=lang, to="year") + " ", s)
-    s = re.sub(r"(?<=\d),(?=\d{3}\b)" if en else r"(?<=\d)\.(?=\d{3}\b)", "", s)   # dấu phân cách nghìn
-    s = s.replace("%", " percent " if en else " phần trăm ")
-    s = re.sub(r"\d{1,15}", lambda m: " " + num2words(int(m.group()), lang=lang) + " ", s)
-    return norm_text(s)
 
 
 def main() -> None:
@@ -88,7 +62,7 @@ def main() -> None:
         if audio is None:
             drop["thiếu file audio"] += 1
             continue
-        files[split].write(json.dumps({"audio": str(audio), "text": f"language {args.language}<asr_text>{text}",
+        files[split].write(json.dumps({"audio": str(audio), "text": make_label(text, args.language),
                                        "duration": dur, "utt_id": r["utt_id"]}, ensure_ascii=False) + "\n")
         n[split] += 1
         hours[split] += dur / 3600

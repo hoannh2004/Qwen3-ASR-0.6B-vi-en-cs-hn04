@@ -1,10 +1,28 @@
-.git
-.github
-data
-exp
-dl
-notebooks
-tests
-**/__pycache__
+# Image chỉ cần code + cấu hình. Dữ liệu và kết quả gắn vào lúc chạy bằng volume.
+data/
+exp/
+dl/
+*.wav
+*.flac
+*.safetensors
+*.pt
+*.bin
+
+# Bí mật
 .env
 .env.*
+
+# Git và cài đặt cục bộ
+.git/
+.github/
+.claude/
+
+# Python, test, notebook
+**/__pycache__/
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+notebooks/
+tests/
+*.log

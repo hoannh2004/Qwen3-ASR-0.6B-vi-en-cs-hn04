@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tải tập test của các bộ dữ liệu công khai, ghi ra JSONL cùng định dạng make_jsonl.py để evaluate_wer.py đo.
+"""Tải tập test của các bộ dữ liệu công khai, ghi ra JSONL cùng định dạng data.prepare để evaluation.evaluate đo.
 
 Tiếng Việt:
   vivos        AILAB-VNUHCM/vivos: 760 câu đọc, 19 người, phòng yên tĩnh
@@ -14,7 +14,7 @@ Tiếng Anh:
 
 Không cần token (đều công khai, không gated). Audio đổi sang wav 16 kHz mono. LANG cho biết ngôn ngữ ép khi đo.
 
-    python scripts/prep_public.py --sets vivos cv fleurs viencs librispeech fleurs_en --out data/public
+    python -m qwen3_asr_vi.data.public --sets vivos cv fleurs viencs librispeech fleurs_en --out data/public
     # -> data/public/<tên>/test.jsonl, data/public/<tên>/wav/*.wav
 """
 from __future__ import annotations
@@ -22,24 +22,22 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
-import json
-import subprocess
+import re
 import sys
 import tarfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import soundfile as sf
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
+
+from qwen3_asr_vi.core.audio import to_wav16k
+from qwen3_asr_vi.core.jsonl import read_jsonl, write_jsonl
+from qwen3_asr_vi.core.text import make_label
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))   # Windows: C long 32 bit
 LANG = {"vivos": "Vietnamese", "cv": "Vietnamese", "fleurs": "Vietnamese", "viencs": "Vietnamese",
         "librispeech": "English", "fleurs_en": "English"}
-
-
-def to_wav16k(src: Path, dst: Path) -> None:
-    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(src), "-ac", "1", "-ar", "16000",
-                    str(dst)], check=True)
 
 
 def extract(tar_path: str, dest: Path, want=lambda name: True) -> dict[str, Path]:
@@ -71,16 +69,12 @@ def finish(name: str, items: list[tuple[str, Path, str]], out: Path, workers: in
             to_wav16k(src, dst)
         if src.parent != wav_dir:
             src.unlink(missing_ok=True)
-        return {"audio": str(dst.resolve()), "text": f"language {lang}<asr_text>{text}",
+        return {"audio": str(dst.resolve()), "text": make_label(text, lang),
                 "duration": round(sf.info(dst).duration, 3), "utt_id": uid}
 
     with ThreadPoolExecutor(workers) as ex:
         rows = list(ex.map(one, items))
-    path = out / name / f"{split}.jsonl"
-    with path.open("w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"{name}/{split}: {len(rows)} câu, {sum(r['duration'] for r in rows) / 3600:.2f} giờ -> {path}")
+    write_jsonl(out / name / f"{split}.jsonl", rows)
 
 
 def vivos(out: Path, workers: int) -> None:
@@ -144,18 +138,14 @@ def librispeech(out: Path, workers: int) -> None:
 
 def viencs(out: Path, workers: int, min_s: float = 15, max_s: float = 30) -> None:
     """Bản ghi dài -> đoạn 15-30 s ghép từ các câu phụ đề liền nhau (mốc thời gian làm tròn tới giây)."""
-    import re
-    from huggingface_hub import snapshot_download
     root = Path(snapshot_download("TuanPhat/ViEn-CS-Speech", repo_type="dataset",
                                   allow_patterns=["data/test/*", "labels/test.jsonl"]))
-    meta = {json.loads(line)["id"]: json.loads(line)["file_name"]
-            for line in (root / "data/test/metadata.jsonl").open(encoding="utf-8")}
+    meta = {m["id"]: m["file_name"] for m in read_jsonl(root / "data/test/metadata.jsonl")}
     raw, wav_dir = out / "viencs" / "raw", out / "viencs" / "wav"
     raw.mkdir(parents=True, exist_ok=True)
     wav_dir.mkdir(parents=True, exist_ok=True)
     rows = []
-    for line in (root / "labels/test.jsonl").open(encoding="utf-8"):
-        lab = json.loads(line)
+    for lab in read_jsonl(root / "labels/test.jsonl"):
         full = raw / f"{lab['id']}.wav"
         if not full.exists():
             to_wav16k(root / "data/test" / meta[lab["id"]], full)   # stereo 48 kHz -> mono 16 kHz
@@ -166,10 +156,12 @@ def viencs(out: Path, workers: int, min_s: float = 15, max_s: float = 30) -> Non
             if seg["end_seconds"] <= seg["start_seconds"]:
                 continue
             if cur and seg["end_seconds"] - cur[0]["start_seconds"] > max_s:
-                chunks.append(cur); cur = []
+                chunks.append(cur)
+                cur = []
             cur.append({**seg, "text": " ".join(text.split())})
             if cur[-1]["end_seconds"] - cur[0]["start_seconds"] >= min_s:
-                chunks.append(cur); cur = []
+                chunks.append(cur)
+                cur = []
         if cur:
             chunks.append(cur)
         for i, ch in enumerate(chunks):
@@ -180,13 +172,10 @@ def viencs(out: Path, workers: int, min_s: float = 15, max_s: float = 30) -> Non
             uid = f"{lab['id']}_{i:04d}"
             dst = wav_dir / f"{uid}.wav"
             sf.write(dst, audio[int(a * sr):int(b * sr)], sr)
-            rows.append({"audio": str(dst.resolve()), "text": f"language Vietnamese<asr_text>{text}",
+            rows.append({"audio": str(dst.resolve()), "text": make_label(text),
                          "duration": round(b - a, 3), "utt_id": uid})
         full.unlink()
-    with (out / "viencs" / "test.jsonl").open("w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"viencs: {len(rows)} đoạn, {sum(r['duration'] for r in rows) / 3600:.2f} giờ -> {out / 'viencs/test.jsonl'}")
+    write_jsonl(out / "viencs" / "test.jsonl", rows, "đoạn")
 
 
 SETS = {"vivos": vivos, "cv": cv, "fleurs": fleurs, "viencs": viencs, "librispeech": librispeech,

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Chuẩn bị dữ liệu train v2: dữ liệu họp + dữ liệu công khai (tránh quên tiếng Việt chung / tiếng Anh) + tập dev.
+"""Chuẩn bị dữ liệu trộn vào train (từ v2): dữ liệu họp + dữ liệu công khai (tránh quên tiếng Việt chung / tiếng Anh) + tập dev.
 
-Mỗi nguồn ghi ra <out>/<tên>/train.jsonl (và dev.jsonl nếu có), cùng định dạng make_jsonl.py. train_sft.py nhận
-danh sách "đường_dẫn:giờ" (--train_mix) và mỗi epoch lấy mẫu từng nguồn theo số giờ đó.
+Mỗi nguồn ghi ra <out>/<tên>/train.jsonl (và dev.jsonl nếu có), cùng định dạng data.prepare. training.train
+đọc danh sách nguồn và số giờ ở data.mix (conf/finetune.yaml), mỗi epoch lấy mẫu từng nguồn theo số giờ đó.
 
   meeting_concat  2-5 lượt nói liền nhau trong cùng cuộc họp (data/asr/train.jsonl) ghép thành đoạn 12-28 s
   vivos           VIVOS train (~15 giờ), text viết thường
@@ -13,43 +13,33 @@ danh sách "đường_dẫn:giờ" (--train_mix) và mỗi epoch lấy mẫu t�
   fleurs_en       FLEURS en_us train (+ dev), tiếng Anh có chữ hoa, dấu câu
   noise           câu chỉ có tạp âm / khoảng lặng, nhãn "language None<asr_text>" (sinh lúc train, không cần file)
 
-Không lấy tập test nào trong prep_public.py. Không cần token.
+Không lấy tập test nào trong data.public. Không cần token.
 
-    python scripts/prep_train_mix.py --meeting data/asr/train.jsonl --out data/mix
+    python -m qwen3_asr_vi.data.train_mix --meeting data/asr/train.jsonl --out data/mix
 """
 from __future__ import annotations
 
 import argparse
 import collections
 import gzip
-import json
 import random
 import re
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from prep_public import cv, extract, finish, fleurs  # noqa: E402
-
-
-def write(path: Path, rows: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"{path}: {len(rows)} câu, {sum(r['duration'] for r in rows) / 3600:.2f} giờ")
+from qwen3_asr_vi.core.jsonl import read_jsonl, write_jsonl
+from qwen3_asr_vi.core.text import make_label, transcript
+from qwen3_asr_vi.data.public import cv, extract, finish, fleurs
 
 
 def meeting_concat(meeting: Path, out: Path, min_s: float = 12, max_s: float = 28, seed: int = 0) -> None:
     """utt_id dạng <speaker>-<cuộc họp>_r<lượt>: ghép các lượt liền nhau (khác speaker, như audio họp thật)."""
     rng = random.Random(seed)
     groups = collections.defaultdict(list)
-    for line in meeting.open(encoding="utf-8"):
-        r = json.loads(line)
+    for r in read_jsonl(meeting):
         m = re.match(r"^[^-]+-(.+)_r(\d+)$", r["utt_id"])
         if m:
             groups[m.group(1)].append((int(m.group(2)), r))
@@ -70,11 +60,10 @@ def meeting_concat(meeting: Path, out: Path, min_s: float = 12, max_s: float = 2
                 continue
             rs = [t[1] for t in cur]
             rows.append({"audio": [r["audio"] for r in rs],
-                         "text": "language Vietnamese<asr_text>" + " ".join(r["text"].split("<asr_text>", 1)[1]
-                                                                          for r in rs),
+                         "text": make_label(" ".join(transcript(r["text"]) for r in rs)),
                          "duration": round(sum(r["duration"] for r in rs) + 0.3 * (len(rs) - 1), 3),
                          "utt_id": f"{mid}_cat{cur[0][0]}"})
-    write(out / "meeting_concat" / "train.jsonl", rows)
+    write_jsonl(out / "meeting_concat" / "train.jsonl", rows)
 
 
 def vivos_train(out: Path, workers: int) -> None:
@@ -111,11 +100,9 @@ def vlsp(out: Path, workers: int, shards: int) -> None:
 
 def viencs_train(out: Path, workers: int) -> None:
     repo = "TuanPhat/ViEn-CS-Speech"
-    meta = [json.loads(line) for line in
-            open(hf_hub_download(repo, "data/train/metadata.jsonl", repo_type="dataset"), encoding="utf-8")]
+    meta = read_jsonl(hf_hub_download(repo, "data/train/metadata.jsonl", repo_type="dataset"))
     meta = [m for m in meta if m["source_type"] == "third_party_challenge"]   # bỏ phần TTS / clone giọng
-    labels = {json.loads(line)["id"]: json.loads(line)["text"] for line in
-              open(hf_hub_download(repo, "labels/train.jsonl", repo_type="dataset"), encoding="utf-8")}
+    labels = {r["id"]: r["text"] for r in read_jsonl(hf_hub_download(repo, "labels/train.jsonl", repo_type="dataset"))}
 
     def get(m):
         fn = f"data/train/{m['file_name']}"
@@ -155,10 +142,10 @@ def noise(out: Path, hours: float = 1.0, seed: int = 0) -> None:
     rows, tot, i = [], 0.0, 0
     while tot < hours * 3600:
         d = round(rng.uniform(1, 10), 2)
-        rows.append({"audio": "__noise__", "text": "language None<asr_text>", "duration": d, "utt_id": f"noise{i}"})
+        rows.append({"audio": "__noise__", "text": make_label("", "None"), "duration": d, "utt_id": f"noise{i}"})
         tot += d
         i += 1
-    write(out / "noise" / "train.jsonl", rows)
+    write_jsonl(out / "noise" / "train.jsonl", rows)
 
 
 def main() -> None:

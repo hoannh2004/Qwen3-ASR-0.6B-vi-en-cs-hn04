@@ -1,6 +1,8 @@
 # Dữ liệu (transcript, audio) và kết quả train không đưa lên git: dữ liệu cá nhân
-data/
-exp/
+/data/*
+!/data/.gitkeep
+/exp/*
+!/exp/.gitkeep
 *.wav
 *.flac
 *.safetensors
@@ -15,7 +17,9 @@ exp/
 __pycache__/
 *.py[cod]
 .venv/
+*.egg-info/
 .ipynb_checkpoints/
 dl/
 .pytest_cache/
 .ruff_cache/
+*.log

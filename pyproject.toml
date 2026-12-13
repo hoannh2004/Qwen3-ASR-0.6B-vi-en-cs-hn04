@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qwen3-asr-vi"
+version = "0.3.0"
+description = "Qwen3-ASR-0.6B fine-tuned for Vietnamese speech with English code-switching"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "torch>=2.3",
+    "qwen-asr>=0.0.6",         # ghim transformers==4.57.6, bản này cần huggingface_hub < 1
+    "huggingface_hub<1",
+    "safetensors",
+    "soundfile>=0.12",
+    "scipy",                   # tăng cường audio
+    "jiwer>=3.0",
+    "num2words",               # WER: đổi số viết bằng chữ số sang chữ
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Adam 8-bit cho GPU dưới 30 GB (T4, L4) và LoRA (model.lora_r > 0)
+train = ["bitsandbytes; platform_system != 'Darwin'", "peft"]
+# Đọc parquet: LibriSpeech, VLSP 2020 (qwen3_asr_vi.data)
+data = ["pyarrow>=14.0"]
+all = ["qwen3-asr-vi[train,data]"]
+
+[project.urls]
+Homepage = "https://huggingface.co/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"
+Repository = "https://github.com/hoannh2004/qwen3-asr-vi"
+
+[project.scripts]
+qwen3-asr-vi = "qwen3_asr_vi.inference.transcribe:main"
+qwen3-asr-vi-pipeline = "qwen3_asr_vi.pipeline:main"
+qwen3-asr-vi-train = "qwen3_asr_vi.training.train:main"
+qwen3-asr-vi-eval = "qwen3_asr_vi.evaluation.evaluate:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+extend-exclude = ["notebooks"]   # sinh từ qwen3_asr_vi.notebooks
+
+[tool.ruff.lint]
+select = ["E9", "E501", "F"]      # lỗi cú pháp, dòng quá dài, tên chưa định nghĩa, import thừa

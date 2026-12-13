@@ -1,4 +1,4 @@
-from make_jsonl import norm_text, norm_wer
+from qwen3_asr_vi.core.text import norm_text, norm_wer
 
 
 def test_norm_text():

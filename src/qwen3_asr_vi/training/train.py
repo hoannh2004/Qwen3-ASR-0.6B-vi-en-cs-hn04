@@ -1,59 +1,63 @@
 #!/usr/bin/env python3
 # Dựa trên finetuning/qwen3_asr_sft.py của QwenLM/Qwen3-ASR (Apache-2.0, Copyright 2026 The Alibaba Qwen team).
-"""Fine-tune Qwen3-ASR (SFT) trên JSONL {"audio", "text", "duration"} từ make_jsonl.py.
+"""Fine-tune Qwen3-ASR (SFT) trên JSONL {"audio", "text", "duration"}, cấu hình trong conf/finetune.yaml.
 
-Khác bản gốc:
+- Dữ liệu: data/asr (data.prepare) trộn với data/mix (data.train_mix). data.mix cho số giờ lấy từ mỗi nguồn trong một
+  epoch (MixSampler), gom batch theo độ dài. Dòng có "audio" là danh sách thì ghép các file (cách nhau 0.1-0.5 s);
+  "__noise__" là câu không có tiếng nói.
+- Chọn checkpoint theo WER trung bình khi sinh văn bản thật trên các tập data.dev; giới hạn token theo độ dài audio
+  như evaluation.evaluate. Tập dev và test không được tăng cường audio.
+- Lưu checkpoint mỗi eval.steps bước, chạy lại thì train tiếp từ checkpoint mới nhất trong exp_dir. Model cuối nạp
+  được ngay bằng Qwen3ASRModel.from_pretrained ở <exp_dir>/final.
+
+Khác script gốc của Qwen:
 - Chọn dtype theo GPU: bf16 (L4/A100) train thẳng bf16 như bản gốc; T4 không có bf16 nên giữ trọng số fp32 và
   dùng fp16 autocast (bản gốc nạp fp16 + bật fp16 thì GradScaler báo lỗi "unscale FP16 gradients").
-- --max_hours dừng êm và lưu checkpoint trước khi phiên Colab hết giờ; lần chạy sau tiếp tục từ checkpoint mới nhất
-  trong output_dir (để output_dir trên Drive). Chạy được nhiều GPU bằng torchrun.
-- Gradient checkpointing, gom batch theo độ dài (group_by_length) để bớt padding, tuỳ chọn đóng băng audio encoder.
-- Đánh giá eval_loss trên val, giữ checkpoint tốt nhất, cuối cùng lưu model dùng được ngay vào <output_dir>/final.
-- Đọc audio bằng soundfile (dữ liệu đã là 16 kHz mono), chỉ resample khi khác tần số.
-- Sửa che nhãn khi processor đệm bên trái, và loss không bị nhân gradient_accumulation_steps (xem Collator, Trainer).
+- Sửa che nhãn khi processor đệm bên trái, và loss không bị nhân gradient_accumulation_steps (xem Collator, SFTTrainer).
+- Chỉ tính logits ở phần nhãn, đóng băng hoặc đặt lr riêng cho audio encoder, LoRA, dừng theo giờ.
 
-Từ v2 (chống quên / bịa chữ trên audio thật):
-- --train_mix "file.jsonl:giờ" ...: trộn nhiều nguồn, mỗi epoch lấy mẫu mỗi nguồn theo số giờ (MixSampler), gom batch
-  theo độ dài. Dòng có "audio" là danh sách thì ghép các file (cách nhau 0.1-0.5 s); "__noise__" là câu không tiếng nói.
-- --augment: khoảng lặng, tạp âm, tiếng nói lẫn, vang, tốc độ, điện thoại, âm lượng (augment.py), chỉ khi train.
-- --dev "tên=file.jsonl:Ngôn_ngữ" ...: chọn checkpoint theo WER trung bình khi sinh văn bản thật (eval_wer) thay vì
-  eval_loss; giới hạn token theo độ dài audio như evaluate_wer.py.
-- --lora_r > 0: LoRA trên LLM (audio encoder train full với --audio_lr), cuối cùng gộp vào trọng số.
-- --audio_lr: lr riêng cho audio encoder (0: đóng băng).
-
-    python scripts/train_sft.py --model_path Qwen/Qwen3-ASR-0.6B --output_dir exp/qwen3_asr_vi_v2 \\
-        --train_mix data/asr/train.jsonl:22 data/mix/vivos/train.jsonl:6 data/mix/noise/train.jsonl:0.6 \\
-        --dev meeting=data/asr/val.jsonl:Vietnamese cv=data/mix/cv/dev.jsonl:Vietnamese --augment 1
+Ví dụ:
+    python -m qwen3_asr_vi.training.train --config conf/finetune.yaml
+    python -m qwen3_asr_vi.training.train --set exp_dir=/content/drive/MyDrive/qwen3_asr_vi_v4 --set optim.epochs=2
+    python -m qwen3_asr_vi.training.train --set data.batch_size=4 --set optim.grad_ckpt=true            # GPU ít VRAM
+    python -m qwen3_asr_vi.training.train --set "data.mix={meeting: null}" --set "data.dev={}"          # chỉ dữ liệu họp
+    torchrun --nproc_per_node 2 -m qwen3_asr_vi.training.train                                         # nhiều GPU
 """
+from __future__ import annotations
+
 import argparse
 import dataclasses
 import json
 import os
 import random
-import sys
 import re
 import shutil
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any
 
 import numpy as np
-import soundfile as sf
 import torch
 from qwen_asr import Qwen3ASRModel
 from transformers import GenerationConfig, Trainer, TrainerCallback, TrainingArguments
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from augment import Augmenter  # noqa: E402
-from cs_metrics import lang_errors  # noqa: E402
-from make_jsonl import norm_wer  # noqa: E402
+from qwen3_asr_vi.core.audio import SR, load_audio
+from qwen3_asr_vi.core.config import load_config
+from qwen3_asr_vi.core.jsonl import read_jsonl
+from qwen3_asr_vi.core.metrics import lang_errors
+from qwen3_asr_vi.core.paths import ROOT
+from qwen3_asr_vi.core.text import TAG, norm_wer, transcript
+from qwen3_asr_vi.training.augment import Augmenter
 
+EFFECTIVE_BATCH = 64   # số câu mỗi bước optimizer khi optim.grad_accum = auto
 PROCESSOR_FILES = ["config.json", "generation_config.json", "preprocessor_config.json", "processor_config.json",
                    "tokenizer_config.json", "tokenizer.json", "special_tokens_map.json", "chat_template.json",
                    "merges.txt", "vocab.json"]
 _CKPT_RE = re.compile(r"^checkpoint-(\d+)$")
 
 
+# ---------------------------------------------------------------- model và checkpoint
 def patch_outer_forward(model):
     """Trainer gọi model(...): chuyển thẳng vào thinker (phần tính loss)."""
     if not hasattr(model, "thinker"):
@@ -96,21 +100,12 @@ def patch_outer_forward(model):
     cls._forward_patched = True
 
 
-def find_latest_checkpoint(output_dir: str) -> Optional[str]:
+def find_latest_checkpoint(output_dir: str) -> str | None:
     if not os.path.isdir(output_dir):
         return None
     ckpts = [(int(m.group(1)), os.path.join(output_dir, d)) for d in os.listdir(output_dir)
              if (m := _CKPT_RE.match(d)) and os.path.isdir(os.path.join(output_dir, d))]
     return max(ckpts)[1] if ckpts else None
-
-
-def load_audio(path: str, sr: int = 16000) -> np.ndarray:
-    wav, file_sr = sf.read(path, dtype="float32", always_2d=True)
-    wav = wav.mean(axis=1)
-    if file_sr != sr:
-        import librosa
-        wav = librosa.resample(wav, orig_sr=file_sr, target_sr=sr)
-    return wav
 
 
 def resolve_local_dir(model_path: str) -> str:
@@ -129,11 +124,7 @@ def copy_processor_files(src_dir: str, dst_dir: str):
             shutil.copy2(src, os.path.join(dst_dir, fn))
 
 
-def read_jsonl(path: str) -> List[Dict[str, Any]]:
-    with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
-
-
+# ---------------------------------------------------------------- dữ liệu
 class ListDataset(torch.utils.data.Dataset):
     def __init__(self, rows):
         self.rows = rows
@@ -149,7 +140,7 @@ class MixSampler(torch.utils.data.Sampler):
     """Mỗi epoch lấy từ mỗi nguồn số câu ứng với số giờ yêu cầu (lặp lại nếu nguồn ít hơn), rồi gom theo độ dài:
     trộn đều, chia megabatch, sắp xếp trong megabatch theo độ dài, xáo thứ tự các batch."""
 
-    def __init__(self, groups: List[np.ndarray], hours: List[Optional[float]], durations: np.ndarray, batch: int,
+    def __init__(self, groups: list[np.ndarray], hours: list[float | None], durations: np.ndarray, batch: int,
                  seed: int):
         self.groups, self.dur, self.batch, self.seed, self.epoch = groups, durations, batch, seed, 0
         self.n = [len(g) if h is None else max(1, int(round(h * 3600 / float(np.mean(durations[g])))))
@@ -184,10 +175,10 @@ class MixSampler(torch.utils.data.Sampler):
 class Collator:
     processor: Any
     prefix_text: str
-    sampling_rate: int = 16000
-    augment: Optional[Augmenter] = None
+    sampling_rate: int = SR
+    augment: Augmenter | None = None
 
-    def load(self, f: Dict[str, Any]) -> np.ndarray:
+    def load(self, f: dict[str, Any]) -> np.ndarray:
         a = f["audio"]
         if a == "__noise__":
             if self.augment is not None:
@@ -202,7 +193,7 @@ class Collator:
             return np.concatenate(parts)
         return load_audio(a, self.sampling_rate)
 
-    def __call__(self, features: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
+    def __call__(self, features: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
         eos = self.processor.tokenizer.eos_token or ""
         audios = [self.load(f) for f in features]
         if self.augment is not None:
@@ -226,14 +217,15 @@ class Collator:
         return full_inputs
 
 
-class CastFloatInputsTrainer(Trainer):
-    group_lengths: Optional[List[float]] = None  # độ dài (giây) từng câu train: gom batch theo độ dài
-    mix_sampler: Optional[MixSampler] = None
-    dev_sets: Optional[List[tuple]] = None        # [(tên, các dòng, ngôn ngữ)]: chọn checkpoint theo WER
+# ---------------------------------------------------------------- trainer
+class SFTTrainer(Trainer):
+    group_lengths: list[float] | None = None  # độ dài (giây) từng câu train: gom batch theo độ dài
+    mix_sampler: MixSampler | None = None
+    dev_sets: list[tuple] | None = None        # [(tên, các dòng, ngôn ngữ)]: chọn checkpoint theo WER
     prefix_text: str = ""
     processor: Any = None
     tok_per_sec: float = 10.0
-    audio_lr: Optional[float] = None
+    audio_lr: float | None = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -281,16 +273,16 @@ class CastFloatInputsTrainer(Trainer):
         return self.optimizer
 
     @torch.no_grad()
-    def transcribe(self, rows, lang: str, batch_size: int) -> List[str]:
+    def transcribe(self, rows, lang: str, batch_size: int) -> list[str]:
         model = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
         hyps = []
-        prompt = self.prefix_text + f"language {lang}<asr_text>"
+        prompt = self.prefix_text + f"language {lang}{TAG}"
         for i in range(0, len(rows), batch_size):
             batch = rows[i:i + batch_size]
             audios = [load_audio(r["audio"]) for r in batch]
             inputs = self.processor(text=[prompt] * len(batch), audio=audios, return_tensors="pt", padding=True)
             inputs = self._prepare_inputs(dict(inputs))
-            longest = max(len(a) for a in audios) / 16000
+            longest = max(len(a) for a in audios) / SR
             with torch.autocast("cuda", dtype=torch.float16, enabled=self.args.fp16):
                 out = model.generate(**inputs, max_new_tokens=min(256, int(self.tok_per_sec * longest + 16)))
             seq = out.sequences if hasattr(out, "sequences") else out
@@ -307,7 +299,7 @@ class CastFloatInputsTrainer(Trainer):
         metrics, t0 = {}, time.time()
         for name, rows, lang in self.dev_sets:
             hyps = self.transcribe(rows, lang, self.args.per_device_eval_batch_size)
-            pairs = [(norm_wer(r["text"].split("<asr_text>", 1)[-1], lang), norm_wer(h, lang))
+            pairs = [(norm_wer(transcript(r["text"]), lang), norm_wer(h, lang))
                      for r, h in zip(rows, hyps)]
             pairs = [(r, h) for r, h in pairs if r]
             metrics[f"{metric_key_prefix}_wer_{name}"] = round(100 * jiwer.wer([p[0] for p in pairs],
@@ -367,173 +359,191 @@ class TimeLimitCallback(TrainerCallback):
         return control
 
 
-def parse_args():
-    p = argparse.ArgumentParser("Qwen3-ASR fine-tuning")
-    p.add_argument("--model_path", default="Qwen/Qwen3-ASR-0.6B")
-    p.add_argument("--train_file", default="", help="một file train (không trộn)")
-    p.add_argument("--train_mix", nargs="*", default=[], help='"file.jsonl:giờ_mỗi_epoch" ...; giờ bỏ trống = cả file')
-    p.add_argument("--dev", nargs="*", default=[], help='"tên=file.jsonl:Ngôn_ngữ": chọn checkpoint theo WER')
-    p.add_argument("--dev_n", type=int, default=250, help="số câu lấy ngẫu nhiên mỗi tập dev")
-    p.add_argument("--tok_per_sec", type=float, default=10.0)
-    p.add_argument("--augment", type=int, default=0)
-    p.add_argument("--max_dur", type=float, default=30.0, help="bỏ câu train dài hơn (giây): câu dài làm thiếu VRAM")
-    p.add_argument("--lora_r", type=int, default=0, help="> 0: LoRA trên LLM thay vì train full")
-    p.add_argument("--audio_lr", type=float, default=-1, help="lr audio encoder; -1: bằng --lr, 0: đóng băng")
-    p.add_argument("--eval_file", default="")
-    p.add_argument("--output_dir", default="exp/qwen3_asr_vi")
-    p.add_argument("--sr", type=int, default=16000)
-    p.add_argument("--batch_size", type=int, default=16)
-    p.add_argument("--grad_acc", type=int, default=4)
-    p.add_argument("--eval_batch_size", type=int, default=16)
-    p.add_argument("--lr", type=float, default=2e-5)
-    p.add_argument("--epochs", type=float, default=2)
-    p.add_argument("--max_steps", type=int, default=-1, help="> 0: dừng sau số bước này (thử nhanh)")
-    p.add_argument("--warmup_ratio", type=float, default=0.03)
-    p.add_argument("--weight_decay", type=float, default=0.01)
-    p.add_argument("--lr_scheduler_type", default="cosine")
-    p.add_argument("--optim", default="adamw_torch_fused", help="adamw_bnb_8bit để tiết kiệm VRAM (cần bitsandbytes)")
-    p.add_argument("--grad_ckpt", type=int, default=1)
-    p.add_argument("--freeze_audio_tower", type=int, default=0)
-    p.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], default="auto",
-                   help="auto: bf16 nếu GPU hỗ trợ, không thì fp16 autocast trên trọng số fp32")
-    p.add_argument("--log_steps", type=int, default=20)
-    p.add_argument("--eval_steps", type=int, default=500)
-    p.add_argument("--eval_on_start", type=int, default=1, help="1: đo dev ở bước 0 (model gốc) để so sánh")
-    p.add_argument("--save_total_limit", type=int, default=2)
-    p.add_argument("--num_workers", type=int, default=2)
-    p.add_argument("--max_hours", type=float, default=0, help="> 0: dừng êm sau số giờ train này")
-    p.add_argument("--resume", type=int, default=1, help="1: chạy tiếp từ checkpoint mới nhất trong output_dir")
-    p.add_argument("--seed", type=int, default=1234)
-    return p.parse_args()
+# ---------------------------------------------------------------- cấu hình theo GPU
+def auto_batch(cfg: dict) -> tuple[int, int, int, str]:
+    """(batch, grad_accum, batch khi đo dev, optimizer); giá trị "auto" chọn theo VRAM."""
+    mem = torch.cuda.get_device_properties(0).total_memory / 2**30 if torch.cuda.is_available() else 0
+    batch, accum, eval_batch, optim = (cfg["data"]["batch_size"], cfg["optim"]["grad_accum"],
+                                       cfg["eval"]["batch_size"], cfg["optim"]["optimizer"])
+    if batch == "auto":
+        batch = 32 if mem > 60 else 16 if mem > 30 else 8 if mem > 20 else 4
+    if accum == "auto":
+        accum = max(1, EFFECTIVE_BATCH // batch)
+    if eval_batch == "auto":
+        eval_batch = 2 * batch
+    if optim == "auto":   # T4/L4: Adam 8-bit, checkpoint cũng nhẹ hơn
+        optim = "adamw_torch" if not mem else "adamw_torch_fused" if mem > 30 else "adamw_bnb_8bit"
+    name = torch.cuda.get_device_name(0) if mem else "CPU"
+    print(f"[batch] {name} {mem:.0f} GB -> {batch} x {accum}, {optim}")
+    return batch, accum, eval_batch, optim
 
 
-def main():
-    a = parse_args()
-    precision = a.precision
-    if precision == "auto":
-        precision = ("fp32" if not torch.cuda.is_available() else
-                     "bf16" if torch.cuda.is_bf16_supported() else "fp16")
-    load_dtype = torch.bfloat16 if precision == "bf16" else torch.float32
-    print(f"[precision] {precision}, trọng số {load_dtype}")
+def pick_precision(name: str) -> str:
+    if name != "auto":
+        return name
+    if not torch.cuda.is_available():
+        return "fp32"
+    return "bf16" if torch.cuda.is_bf16_supported() else "fp16"
 
-    wrapper = Qwen3ASRModel.from_pretrained(a.model_path, dtype=load_dtype, device_map=None)
+
+def build_model(cfg: dict, dtype: torch.dtype):
+    """-> (model đã vá forward, processor); LoRA và đóng băng audio encoder theo cấu hình."""
+    lora_r, audio_lr = cfg["model"]["lora_r"], cfg["optim"]["audio_lr"]
+    wrapper = Qwen3ASRModel.from_pretrained(cfg["model"]["pretrained"], dtype=dtype, device_map=None)
     model, processor = wrapper.model, wrapper.processor
     patch_outer_forward(model)
     model.generation_config = GenerationConfig.from_model_config(model.config)
-    if a.lora_r > 0:
+    if lora_r > 0:
         from peft import LoraConfig, get_peft_model
-        cfg = LoraConfig(r=a.lora_r, lora_alpha=2 * a.lora_r, lora_dropout=0.05, bias="none",
-                         target_modules=r".*thinker\.model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)")
-        model = get_peft_model(model, cfg)
-        for prm in model.get_base_model().thinker.audio_tower.parameters():   # audio encoder vẫn train full
-            prm.requires_grad_(a.audio_lr != 0)
-    if a.freeze_audio_tower or a.audio_lr == 0:
-        for prm in (model.get_base_model() if a.lora_r > 0 else model).thinker.audio_tower.parameters():
-            prm.requires_grad_(False)
+        lora = LoraConfig(r=lora_r, lora_alpha=2 * lora_r, lora_dropout=0.05, bias="none",
+                          target_modules=r".*thinker\.model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)")
+        model = get_peft_model(model, lora)
+    base = model.get_base_model() if lora_r > 0 else model
+    if lora_r > 0 or audio_lr == 0:   # LoRA đóng băng mọi trọng số gốc: mở lại audio encoder nếu có lr
+        for prm in base.thinker.audio_tower.parameters():
+            prm.requires_grad_(audio_lr != 0)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"[params] train {n_train / 1e6:.0f}M / {sum(p.numel() for p in model.parameters()) / 1e6:.0f}M")
+    return model, processor
+
+
+def load_mix(cfg: dict, batch: int, accum: int) -> tuple[ListDataset, MixSampler]:
+    """Gộp các nguồn trong data.mix; "meeting" nằm ở asr_dir, các nguồn khác ở mix_dir/<tên>."""
+    d = cfg["data"]
+    rows, groups, hours = [], [], []
+    for name, h in d["mix"].items():
+        if h == 0:
+            continue
+        path = Path(d["asr_dir"]) / "train.jsonl" if name == "meeting" else Path(d["mix_dir"]) / name / "train.jsonl"
+        r = read_jsonl(path)
+        n0 = len(r)
+        r = [x for x in r if float(x.get("duration", 0)) <= d["max_seconds"]]
+        if len(r) < n0:
+            print(f"[mix] {name}: bỏ {n0 - len(r)} câu dài hơn {d['max_seconds']:g} s")
+        groups.append(np.arange(len(rows), len(rows) + len(r)))
+        hours.append(h)
+        rows += r
+        print(f"[mix] {name}: {len(r)} câu, {sum(float(x['duration']) for x in r) / 3600:.1f} giờ"
+              + (f" -> lấy {h} giờ/epoch" if h is not None else ""))
+    durations = np.array([float(r.get("duration", 5.0)) for r in rows])
+    sampler = MixSampler(groups, hours, durations, batch, cfg["seed"])
+    print(f"[mix] {len(sampler)} câu/epoch, ~{sum(durations[g].mean() * n for g, n in zip(groups, sampler.n)) / 3600:.1f}"
+          f" giờ, {len(sampler) // (batch * accum)} bước/epoch")
+    return ListDataset(rows), sampler
+
+
+def load_dev(cfg: dict) -> tuple[list[tuple], ListDataset]:
+    """-> ([(tên, các dòng, ngôn ngữ)], dataset cho Trainer). data.dev rỗng: chỉ đo eval_loss trên val của dữ liệu họp."""
+    d = cfg["data"]
+    dev_sets = []
+    for name, lang in (d["dev"] or {}).items():
+        r = read_jsonl(Path(d["asr_dir"]) / "val.jsonl" if name == "meeting" else Path(d["mix_dir"]) / name / "dev.jsonl")
+        r = random.Random(0).sample(r, min(d["dev_n"], len(r)))
+        dev_sets.append((name, sorted(r, key=lambda x: float(x.get("duration", 0))), lang))
+    # Trainer luôn cần eval_dataset; WER dùng dev_sets
+    return dev_sets, ListDataset(dev_sets[0][1] if dev_sets else read_jsonl(Path(d["asr_dir"]) / "val.jsonl"))
+
+
+# ---------------------------------------------------------------- train
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", type=Path, default=ROOT / "conf/finetune.yaml")
+    ap.add_argument("--set", action="append", default=[], metavar="KHOÁ=GIÁ_TRỊ", help="ghi đè cấu hình, vd optim.lr=2.0e-5")
+    ap.add_argument("--no-resume", action="store_true", help="train lại từ đầu, bỏ qua checkpoint trong exp_dir")
+    args = ap.parse_args()
+    cfg = load_config(args.config, args.set)
+    opt, exp_dir = cfg["optim"], str(cfg["exp_dir"])
+
+    precision = pick_precision(opt["precision"])
+    dtype = torch.bfloat16 if precision == "bf16" else torch.float32
+    print(f"[precision] {precision}, trọng số {dtype}")
+    batch, accum, eval_batch, optimizer = auto_batch(cfg)
+    model, processor = build_model(cfg, dtype)
 
     # prompt cố định: system rỗng + audio, kết thúc ở "<|im_start|>assistant\n"; nhãn bắt đầu bằng "language X<asr_text>"
     msgs = [{"role": "system", "content": ""}, {"role": "user", "content": [{"type": "audio", "audio": None}]}]
     prefix_text = processor.apply_chat_template([msgs], add_generation_prompt=True, tokenize=False)[0]
 
-    mix = [(x.rsplit(":", 1)[0], float(x.rsplit(":", 1)[1]) if ":" in x and x.rsplit(":", 1)[1] else None)
-           for x in a.train_mix] or [(a.train_file, None)]
-    rows, groups, hours = [], [], []
-    for path, h in mix:
-        r = read_jsonl(path)
-        n0 = len(r)
-        r = [x for x in r if float(x.get("duration", 0)) <= a.max_dur]
-        if len(r) < n0:
-            print(f"[mix] {path}: bỏ {n0 - len(r)} câu dài hơn {a.max_dur:g} s")
-        groups.append(np.arange(len(rows), len(rows) + len(r)))
-        hours.append(h)
-        rows += r
-        print(f"[mix] {path}: {len(r)} câu, {sum(float(x['duration']) for x in r) / 3600:.1f} giờ"
-              + (f" -> lấy {h} giờ/epoch" if h is not None else ""))
-    train_ds = ListDataset(rows)
-    durations = np.array([float(r.get("duration", 5.0)) for r in rows])
-    sampler = MixSampler(groups, hours, durations, a.batch_size, a.seed)
-    print(f"[mix] {len(sampler)} câu/epoch, ~{sum(durations[g].mean() * n for g, n in zip(groups, sampler.n)) / 3600:.1f}"
-          f" giờ, {len(sampler) // (a.batch_size * a.grad_acc)} bước/epoch")
-    dev_sets = []
-    for d in a.dev:
-        name, rest = d.split("=", 1)
-        path, lang = rest.rsplit(":", 1)
-        r = read_jsonl(path)
-        r = random.Random(0).sample(r, min(a.dev_n, len(r)))
-        dev_sets.append((name, sorted(r, key=lambda x: float(x.get("duration", 0))), lang))
-    eval_ds = ListDataset(read_jsonl(a.eval_file)) if a.eval_file else (
-        ListDataset(dev_sets[0][1]) if dev_sets else None)   # Trainer cần eval_dataset; WER dùng dev_sets
-    do_eval = eval_ds is not None
-    resume = find_latest_checkpoint(a.output_dir) if a.resume else None
+    train_ds, sampler = load_mix(cfg, batch, accum)
+    dev_sets, eval_ds = load_dev(cfg)
+    metric = "eval_wer" if dev_sets else "eval_loss"
+    resume = None if args.no_resume else find_latest_checkpoint(exp_dir)
 
-    args = TrainingArguments(
-        output_dir=a.output_dir,
-        per_device_train_batch_size=a.batch_size,
-        per_device_eval_batch_size=a.eval_batch_size,
-        gradient_accumulation_steps=a.grad_acc,
-        learning_rate=a.lr,
-        num_train_epochs=a.epochs,
-        max_steps=a.max_steps,
-        warmup_ratio=a.warmup_ratio,
-        weight_decay=a.weight_decay,
-        lr_scheduler_type=a.lr_scheduler_type,
-        optim=a.optim,
-        logging_steps=a.log_steps,
-        eval_strategy="steps" if do_eval else "no",
-        eval_steps=a.eval_steps,
-        eval_on_start=bool(a.eval_on_start and do_eval and not resume),
+    targs = TrainingArguments(
+        output_dir=exp_dir,
+        per_device_train_batch_size=batch,
+        per_device_eval_batch_size=eval_batch,
+        gradient_accumulation_steps=accum,
+        learning_rate=float(opt["lr"]),
+        num_train_epochs=opt["epochs"],
+        max_steps=opt["max_steps"],
+        warmup_ratio=float(opt["warmup_ratio"]),
+        weight_decay=float(opt["weight_decay"]),
+        lr_scheduler_type=opt["scheduler"],
+        optim=optimizer,
+        logging_steps=cfg["log_steps"],
+        eval_strategy="steps",
+        eval_steps=cfg["eval"]["steps"],
+        eval_on_start=bool(cfg["eval"]["at_start"] and not resume),
         save_strategy="steps",
-        save_steps=a.eval_steps,
-        save_total_limit=a.save_total_limit,
+        save_steps=cfg["eval"]["steps"],
+        save_total_limit=cfg["save_total_limit"],
         save_safetensors=True,
-        load_best_model_at_end=do_eval,
-        metric_for_best_model="eval_wer" if dev_sets else "eval_loss",
+        load_best_model_at_end=True,
+        metric_for_best_model=metric,
         greater_is_better=False,
         bf16=precision == "bf16",
         fp16=precision == "fp16",
-        gradient_checkpointing=bool(a.grad_ckpt),
+        gradient_checkpointing=bool(opt["grad_ckpt"]),
         gradient_checkpointing_kwargs={"use_reentrant": False},
-        dataloader_num_workers=a.num_workers,
+        dataloader_num_workers=cfg["data"]["num_workers"],
         dataloader_pin_memory=True,
-        dataloader_persistent_workers=a.num_workers > 0,
+        dataloader_persistent_workers=cfg["data"]["num_workers"] > 0,
         remove_unused_columns=False,
         prediction_loss_only=True,  # eval chỉ cần loss, không giữ logits (vocab ~150k) trong bộ nhớ
         ddp_find_unused_parameters=False,
         report_to="none",
-        seed=a.seed,
+        seed=cfg["seed"],
     )
-    base_dir = resolve_local_dir(a.model_path)
-    trainer = CastFloatInputsTrainer(
+    base_dir = resolve_local_dir(cfg["model"]["pretrained"])
+    trainer = SFTTrainer(
         model=model,
-        args=args,
+        args=targs,
         train_dataset=train_ds,
         eval_dataset=eval_ds,
-        data_collator=Collator(processor, prefix_text, a.sr, Augmenter(a.sr) if a.augment else None),
+        data_collator=Collator(processor, prefix_text, SR, Augmenter(SR) if cfg["data"]["augment"] else None),
         processing_class=processor.tokenizer,
-        callbacks=[CopyProcessorFilesCallback(base_dir), TimeLimitCallback(a.max_hours)],
+        callbacks=[CopyProcessorFilesCallback(base_dir), TimeLimitCallback(float(opt["max_hours"]))],
     )
     trainer.mix_sampler, trainer.dev_sets, trainer.prefix_text = sampler, dev_sets, prefix_text
-    trainer.processor, trainer.tok_per_sec = processor, a.tok_per_sec
-    if a.audio_lr > 0:
-        trainer.audio_lr = a.audio_lr
-    if resume and trainer.is_world_process_zero():
-        print(f"[resume] {resume}")
+    trainer.processor, trainer.tok_per_sec = processor, float(cfg["eval"]["tok_per_sec"])
+    if opt["audio_lr"]:
+        trainer.audio_lr = float(opt["audio_lr"])
+    main_process = trainer.is_world_process_zero()
+    done = Path(exp_dir) / "train_done.json"
+    if main_process:
+        done.unlink(missing_ok=True)
+        if resume:
+            print(f"[resume] {resume}")
     trainer.train(resume_from_checkpoint=resume)
 
-    final = os.path.join(a.output_dir, "final")
-    if a.lora_r > 0:   # gộp LoRA vào trọng số để nạp được như model thường
-        if trainer.is_world_process_zero():
+    final = os.path.join(exp_dir, "final")
+    if cfg["model"]["lora_r"] > 0:   # gộp LoRA vào trọng số để nạp được như model thường
+        if main_process:
             trainer.model.merge_and_unload().save_pretrained(final, safe_serialization=True)
     else:
         trainer.save_model(final)
-    if not trainer.is_world_process_zero():
+    if not main_process:
         return
     copy_processor_files(base_dir, final)
-    if trainer.state.best_model_checkpoint:
-        metric = "eval_wer" if dev_sets else "eval_loss"
-        print(f"[best] {trainer.state.best_model_checkpoint} {metric}={trainer.state.best_metric:.4f}")
+    state = trainer.state
+    if state.best_model_checkpoint:
+        print(f"[best] {state.best_model_checkpoint} {metric}={state.best_metric:.4f}")
+    if state.global_step < state.max_steps:
+        print(f"[time limit] mới train {state.global_step}/{state.max_steps} bước: chạy lại để train tiếp")
+        return
+    done.write_text(json.dumps({"steps": state.global_step, "best_checkpoint": state.best_model_checkpoint, "metric": metric,
+                                "value": state.best_metric, "config": cfg}, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[done] model -> {final}")
 
 

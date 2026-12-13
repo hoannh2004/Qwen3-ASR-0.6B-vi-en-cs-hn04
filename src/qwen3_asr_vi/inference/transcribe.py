@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Nhận dạng giọng nói bằng model đã fine-tune: dòng lệnh hoặc giao diện web (Gradio).
 
+File này chạy độc lập (chỉ cần qwen-asr, không cần cài qwen3_asr_vi): notebook demo nhúng nguyên văn file này.
+
     pip install -U qwen-asr "huggingface_hub<1"   # kéo theo gradio; đừng cài gradio mới nhất (cần huggingface_hub>=1)
-    python scripts/demo.py audio1.wav audio2.mp3            # in transcript từng file
-    python scripts/demo.py audio.wav --language auto        # để model tự nhận ngôn ngữ
-    python scripts/demo.py --gradio --share                 # giao diện web: tải file lên hoặc ghi âm từ micro
-    python scripts/demo.py --gradio --compare               # thêm cột kết quả của model gốc để so sánh
+    python -m qwen3_asr_vi.inference.transcribe audio1.wav audio2.mp3     # in transcript từng file
+    python -m qwen3_asr_vi.inference.transcribe audio.wav --language auto # để model tự nhận ngôn ngữ
+    python -m qwen3_asr_vi.inference.transcribe --gradio --share          # giao diện web: tải file lên hoặc ghi âm từ micro
+    python -m qwen3_asr_vi.inference.transcribe --gradio --compare        # thêm cột kết quả của model gốc để so sánh
 
 Audio bất kỳ định dạng/tần số lấy mẫu mà ffmpeg/soundfile đọc được; model train trên câu dài 0.5-30 s.
 Chạy trên GPU nếu có (bf16/fp16), không thì CPU (fp32, chậm hơn nhiều).
@@ -18,7 +20,7 @@ import time
 MODEL = "hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"
 BASE_MODEL = "Qwen/Qwen3-ASR-0.6B"
 LANGUAGES = ["Vietnamese", "English", "auto"]
-TOK_PER_SEC = 10   # giới hạn token sinh theo độ dài audio (chặn vòng lặp), như evaluate_wer.py
+TOK_PER_SEC = 10   # giới hạn token sinh theo độ dài audio (chặn vòng lặp), như evaluation.evaluate
 
 
 def load(model: str = MODEL, device: str | None = None):

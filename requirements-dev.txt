@@ -2,4 +2,5 @@
 jiwer>=3.0
 num2words
 pytest
+pyyaml
 ruff

@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this model or code, please cite it as below, together with Qwen3-ASR."
+title: "qwen3-asr-vi: Qwen3-ASR-0.6B fine-tuned for Vietnamese speech with English code-switching"
+type: software
+authors:
+  - alias: hoannh2004
+repository-code: "https://github.com/hoannh2004/qwen3-asr-vi"
+url: "https://huggingface.co/hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04"
+license: Apache-2.0
+date-released: 2026-12-10
+keywords:
+  - speech-recognition
+  - asr
+  - vietnamese
+  - code-switching
+  - qwen3-asr

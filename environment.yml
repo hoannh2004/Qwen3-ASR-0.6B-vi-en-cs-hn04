@@ -1,0 +1,11 @@
+# Môi trường conda / mamba:
+#   conda env create -f environment.yml && conda activate qwen3-asr-vi
+name: qwen3-asr-vi
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - ffmpeg          # đổi dữ liệu công khai sang wav 16 kHz
+  - pip:
+      - -e .[all]

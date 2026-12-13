@@ -4,9 +4,9 @@
 Chỉ đưa các file cần để suy luận (safetensors, config, tokenizer/processor), không đưa optimizer/scheduler.
 Trọng số fp32 (train trên T4) được đổi sang bf16 như model gốc cho nhẹ (--dtype keep để giữ nguyên).
 
-    python scripts/push_to_hub.py exp/qwen3_asr_vi/final hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-v1 \\
-        --summary exp/qwen3_asr_vi/eval/summary.json \\
-        --public vivos=exp/qwen3_asr_vi/eval_public/vivos/summary.json cv=... fleurs=...
+    python -m qwen3_asr_vi.hub.push exp/qwen3_asr_vi_v3/final hoannh2004/Qwen3-ASR-0.6B-vi-en-cs-hn04 \\
+        --summary exp/qwen3_asr_vi_v3/eval/summary.json \\
+        --public vivos=exp/qwen3_asr_vi_v3/eval_public/vivos/summary.json cv=... fleurs=...
 """
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def main() -> None:
     ap.add_argument("model_dir", type=Path)
     ap.add_argument("repo")
     ap.add_argument("--base", default="Qwen/Qwen3-ASR-0.6B")
-    ap.add_argument("--summary", type=Path, help="summary.json của evaluate_wer.py")
+    ap.add_argument("--summary", type=Path, help="summary.json của evaluation.evaluate")
     ap.add_argument("--dtype", choices=["bf16", "keep"], default="bf16")
     ap.add_argument("--private", action="store_true")
     ap.add_argument("--train-desc", default=(
@@ -114,7 +114,7 @@ def main() -> None:
     ap.add_argument("--test-desc", default="{n} utterances sampled from a held-out set of 100 speakers not seen in "
                     "training; no test sentence appears in the training text")
     ap.add_argument("--public", nargs="*", default=[], metavar="TÊN=summary.json",
-                    help="kết quả evaluate_wer.py trên tập công khai (vivos, cv, fleurs)")
+                    help="kết quả evaluation.evaluate trên tập công khai (vivos, cv, fleurs)")
     args = ap.parse_args()
 
     stage = args.model_dir.parent / f"{args.model_dir.name}_upload"
@@ -132,9 +132,9 @@ def main() -> None:
                 save_file({k: v.to(torch.bfloat16) if v.is_floating_point() else v for k, v in sd.items()}, f,
                           metadata={"format": "pt"})
                 cfg = stage / "config.json"
-                c = json.loads(cfg.read_text())
+                c = json.loads(cfg.read_text(encoding="utf-8"))
                 c["torch_dtype"] = c["dtype"] = "bfloat16"
-                cfg.write_text(json.dumps(c, indent=2, ensure_ascii=False))
+                cfg.write_text(json.dumps(c, indent=2, ensure_ascii=False), encoding="utf-8")
                 print(f"{f.name}: fp32 -> bf16")
 
     def name_of(m: str) -> str:
@@ -144,7 +144,7 @@ def main() -> None:
 
     table, n_test = "_(not evaluated)_", "?"
     if args.summary and args.summary.exists():
-        rows = json.loads(args.summary.read_text())
+        rows = json.loads(args.summary.read_text(encoding="utf-8"))
         n_test = f"{rows[0]['n']:,}"
         if any(r.get("cs_wer") is not None for r in rows):
             table = (f"| Model | WER | VI-WER | CS-WER ({rows[0]['n_en_words']:,} English words) | CER |\n"
@@ -157,7 +157,7 @@ def main() -> None:
 
     public = ""
     if args.public:
-        res = {k: json.loads(Path(v).read_text()) for k, v in (x.split("=", 1) for x in args.public)}
+        res = {k: json.loads(Path(v).read_text(encoding="utf-8")) for k, v in (x.split("=", 1) for x in args.public)}
         res = dict(sorted(res.items(), key=lambda kv: list(PUBLIC).index(kv[0]) if kv[0] in PUBLIC else 99))
         models = list(dict.fromkeys(r["model"] for rows in res.values() for r in rows))
         public = ("**Public test sets** (not used in training; WER, lower is better):\n\n"

@@ -1,18 +1,19 @@
-# Máy chủ GPU: HF_TOKEN=... RUN=v3 docker compose up --build
-# Kết quả ở ./exp/qwen3_asr_vi_<RUN>, dữ liệu ở ./data, cache model/dataset trong volume hf-cache.
+# export HF_TOKEN=... trước (dataset họp là private), cần NVIDIA Container Toolkit:
+#   docker compose run --rm finetune --smoke --hf hoannh2004/vi-spk-data   # kiểm tra nhanh
+#   docker compose run --rm finetune --hf hoannh2004/vi-spk-data           # train và đánh giá đầy đủ
+#   docker compose run --rm --entrypoint python finetune -m qwen3_asr_vi.evaluation.evaluate --help
+# Dữ liệu ở ./data (~15-20 GB), kết quả ở ./exp, cache model/dataset trong volume hf-cache.
 services:
-  pipeline:
+  finetune:
     build: .
     image: qwen3-asr-vi
+    shm_size: 8gb            # DataLoader nhiều worker cần /dev/shm lớn hơn mặc định 64 MB
     environment:
       - HF_TOKEN
-      - RUN=${RUN:-v3}
-      - STEPS=${STEPS:-data mix train eval}
     volumes:
-      - ./data:/workspace/qwen3-asr-vi/data
-      - ./exp:/workspace/qwen3-asr-vi/exp
+      - ./data:/app/data
+      - ./exp:/app/exp
       - hf-cache:/cache/huggingface
-    shm_size: 8gb          # DataLoader 4 worker
     deploy:
       resources:
         reservations:

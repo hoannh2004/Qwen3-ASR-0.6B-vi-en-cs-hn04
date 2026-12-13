@@ -3,13 +3,13 @@
 
 Chạy ở máy local (nơi có dữ liệu gốc). data/raw/<spk>/*.wav là hardlink tới data_mock/<họp>/segments/*.wav,
 nên câu được khớp với dòng labels.jsonl theo inode (chính xác kể cả khi cùng cuộc họp có ở nhiều version);
-không khớp được inode thì khớp theo tên file <meeting_id>_<turn_id>, lấy version đầu tiên như import_segments.py.
+không khớp được inode thì khớp theo tên file <meeting_id>_<turn_id>, lấy version đầu tiên như campplus_vi.data.import_segments.
 
 Kết quả: một file TSV (utt_id, split, speaker, path, duration, text), path là đường dẫn tương đối trong raw/ không
 kèm đuôi, để trên Colab dùng được cả .wav lẫn .flac của vi_spk_data_flac.tar. Split giữ nguyên như khi train CAM++
 (theo speaker, seed 1234): speaker của val/test không có trong train.
 
-    python scripts/build_transcripts.py ../omnivoice_tts_vi_kaggle/v6_374759308 \\
+    python -m qwen3_asr_vi.data.transcripts ../omnivoice_tts_vi_kaggle/v6_374759308 \\
         ../omnivoice_tts_vi_kaggle/v7_375991050 ../omnivoice_tts_vi_kaggle/v10_377873796 \\
         --data-dir ../campplus-vi-spk/data --out data/transcripts.tsv
 """
@@ -27,7 +27,8 @@ SPLITS = ("train", "val", "test")
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("src", nargs="+", type=Path, help="thư mục nguồn chứa data_mock/ (cùng thứ tự với import_segments.py)")
+    ap.add_argument("src", nargs="+", type=Path,
+                    help="thư mục nguồn chứa data_mock/ (cùng thứ tự với campplus_vi.data.import_segments)")
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--out", type=Path, default=Path("data/transcripts.tsv"))
     args = ap.parse_args()
@@ -54,7 +55,7 @@ def main() -> None:
     with args.out.open("w", encoding="utf-8") as f:
         f.write("utt_id\tsplit\tspeaker\tpath\tduration\ttext\n")
         for split in SPLITS:
-            for line in (args.data_dir / split / "wav.scp").read_text().splitlines():
+            for line in (args.data_dir / split / "wav.scp").read_text(encoding="utf-8").splitlines():
                 utt, wav = line.split(maxsplit=1)
                 p = Path(wav)
                 st = p.stat()

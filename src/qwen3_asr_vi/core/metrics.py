@@ -1,6 +1,6 @@
 """WER theo ngôn ngữ cho tiếng Việt chen tiếng Anh: VI-WER (từ tiếng Việt) và CS-WER (từ tiếng Anh chen vào).
 
-Mỗi từ (sau chuẩn hoá norm_wer) được gán nhãn VI nếu là một âm tiết tiếng Việt hợp lệ (phụ âm đầu + vần + phụ âm cuối,
+Mỗi từ (sau chuẩn hoá core.text.norm_wer) được gán nhãn VI nếu là một âm tiết tiếng Việt hợp lệ (phụ âm đầu + vần + phụ âm cuối,
 sau khi bỏ dấu), ngược lại là EN: "deadline", "gpu", "api", "fine", "tuning" là EN; "anh", "dạ", "kiểm" là VI.
 Từ tiếng Anh trùng dạng âm tiết Việt ("an", "ban", "chat") bị tính là VI.
 

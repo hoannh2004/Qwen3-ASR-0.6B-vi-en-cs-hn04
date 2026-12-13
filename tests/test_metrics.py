@@ -1,6 +1,6 @@
 import pytest
 
-from cs_metrics import is_vi, lang_errors
+from qwen3_asr_vi.core.metrics import is_vi, lang_errors
 
 
 @pytest.mark.parametrize("word", ["anh", "dạ", "kiểm", "người", "nghiêng", "khuya", "quyết", "Đồng", "giữa"])

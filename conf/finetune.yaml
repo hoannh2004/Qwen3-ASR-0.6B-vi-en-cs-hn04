@@ -1,0 +1,56 @@
+# Cấu hình fine-tune Qwen3-ASR-0.6B cho tiếng Việt chen tiếng Anh (bản v3, đang ở trên Hugging Face), đọc bởi
+# qwen3_asr_vi.training.train và qwen3_asr_vi.pipeline.
+# Mọi khoá đều ghi đè được bằng tham số dòng lệnh: --set optim.lr=2.0e-5 --set data.mix.vivos=5 --set data.batch_size=4
+
+data:
+  asr_dir: data/asr          # dữ liệu họp: train/val/test.jsonl (python -m qwen3_asr_vi.data.prepare)
+  mix_dir: data/mix          # dữ liệu công khai: <tên>/train.jsonl, dev.jsonl (python -m qwen3_asr_vi.data.train_mix)
+  mix:                       # số giờ lấy từ mỗi nguồn trong MỘT epoch (~45 giờ); 0 = không dùng, null = cả file
+    meeting: 14              # họp, Việt chen Anh (asr_dir/train.jsonl, 42 giờ)
+    meeting_concat: 3        # họp: 2-5 lượt ghép thành đoạn 12-28 s
+    vivos: 7
+    cv: 2                    # Common Voice 17 vi
+    fleurs: 7                # FLEURS vi, giữ nguyên chính tả từ tiếng Anh
+    vlsp: 0                  # VLSP 2020: transcript phiên âm từ tiếng Anh ("phây búc"), làm CS-WER của v2 tăng gấp đôi
+    viencs: 6.5              # Việt chen Anh, ghi âm thật
+    fleurs_en: 5             # tiếng Anh
+    noise: 0.6               # không có tiếng nói -> "language None"
+  dev:                       # tập dev chọn checkpoint theo WER trung bình; {} = chọn theo eval_loss trên asr_dir/val.jsonl
+    meeting: Vietnamese
+    cv: Vietnamese
+    fleurs: Vietnamese
+    fleurs_en: English
+  dev_n: 250                 # số câu lấy ngẫu nhiên (cố định) mỗi tập dev
+  max_seconds: 30.0          # bỏ câu train dài hơn: câu dài làm thiếu VRAM
+  augment: true              # khoảng lặng, tạp âm, tiếng nói lẫn, vang, tốc độ, điện thoại, âm lượng
+  batch_size: auto           # theo VRAM: T4 4, L4 8, A100 40 GB 16, A100 80 GB 32
+  num_workers: 4
+
+model:
+  pretrained: Qwen/Qwen3-ASR-0.6B
+  lora_r: 0                  # > 0: LoRA trên LLM thay vì train cả LLM; cuối cùng gộp vào trọng số
+
+optim:
+  epochs: 3
+  lr: 1.0e-5
+  audio_lr: 0                # lr audio encoder: 0 = đóng băng, null = bằng lr
+  grad_accum: auto           # auto: batch hiệu dụng 64 câu
+  optimizer: auto            # auto: adamw_torch_fused, GPU dưới 30 GB dùng adamw_bnb_8bit (cần bitsandbytes)
+  scheduler: cosine
+  warmup_ratio: 0.03
+  weight_decay: 0.01
+  precision: auto            # auto: bf16 nếu GPU hỗ trợ, không thì fp16 autocast trên trọng số fp32 | bf16 | fp16 | fp32
+  grad_ckpt: false           # true: gradient checkpointing, tốn ít VRAM nhưng chậm hơn ~25%
+  max_steps: -1              # > 0: dừng sau số bước này (thử nhanh)
+  max_hours: 0               # > 0: dừng êm và lưu checkpoint sau số giờ này (trước khi phiên Colab hết giờ)
+
+eval:
+  steps: 250                 # đo WER trên dev và lưu checkpoint mỗi N bước
+  at_start: true             # đo cả ở bước 0 (model gốc)
+  batch_size: auto           # auto: gấp đôi data.batch_size
+  tok_per_sec: 10.0          # giới hạn token sinh ra theo độ dài audio (chặn vòng lặp)
+
+exp_dir: exp/qwen3_asr_vi_v3 # checkpoint-N/ (để chạy tiếp), final/ (model dùng được ngay), train_done.json
+save_total_limit: 2          # số checkpoint giữ lại (luôn có cái tốt nhất)
+log_steps: 20
+seed: 1234

@@ -1,13 +1,3 @@
-# Dùng chung cho Colab, Kaggle, máy chủ GPU và Docker (torch có sẵn trong các môi trường đó).
-# qwen-asr ghim transformers==4.57.6, bản này cần huggingface_hub < 1.
-qwen-asr>=0.0.6
-huggingface_hub<1
-datasets>=3
-jiwer>=3.0
-soundfile>=0.12
-num2words        # WER: đổi số viết bằng chữ số sang chữ
-scipy            # tăng cường audio
-pyarrow          # đọc parquet (LibriSpeech)
-safetensors
-peft             # chỉ khi --lora_r > 0
-bitsandbytes     # --optim adamw_bnb_8bit trên GPU ít VRAM (T4, L4)
+# Cài từ thư mục gốc của repo: pip install -r requirements.txt  (giống pip install -e ".[all]").
+# Danh sách thư viện nằm trong pyproject.toml.
+-e .[all]

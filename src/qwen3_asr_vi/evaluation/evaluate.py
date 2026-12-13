@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""WER/CER của một hoặc nhiều model Qwen3-ASR trên JSONL (make_jsonl.py), ví dụ so sánh model gốc với bản fine-tune.
+"""WER/CER của một hoặc nhiều model Qwen3-ASR trên JSONL của data.prepare / data.public (model gốc và bản fine-tune).
 
-Text được chuẩn hoá trước khi tính (NFC, chữ thường, bỏ dấu câu, số viết bằng chữ số đổi sang chữ: make_jsonl.norm_wer);
+Text được chuẩn hoá trước khi tính (NFC, chữ thường, bỏ dấu câu, số viết bằng chữ số đổi sang chữ: core.text.norm_wer);
 wer_raw là WER khi không đổi số (cách tính của bản v1). Tiếng Việt có thêm vi_wer (lỗi trên từ tiếng Việt) và cs_wer
-(lỗi trên từ tiếng Anh chen vào), xem cs_metrics.py. Nếu cho --train-file,
-in thêm WER trên tập con các câu có text không xuất hiện trong train (đo khả năng tổng quát, không phải học thuộc).
+(lỗi trên từ tiếng Anh chen vào), xem core.metrics. Nếu cho --train-file, in thêm WER trên tập
+con các câu có text không xuất hiện trong train (đo khả năng tổng quát, không phải học thuộc).
 Kết quả từng câu ghi ra <out-dir>/<tên model>.tsv (utt_id, ref, hyp).
 
-    python scripts/evaluate_wer.py --data data/asr/test.jsonl --train-file data/asr/train.jsonl \\
-        --models Qwen/Qwen3-ASR-0.6B exp/qwen3_asr_vi/final --out-dir exp/qwen3_asr_vi/eval
+    python -m qwen3_asr_vi.evaluation.evaluate --data data/asr/test.jsonl --train-file data/asr/train.jsonl \\
+        --models Qwen/Qwen3-ASR-0.6B exp/qwen3_asr_vi_v3/final --out-dir exp/qwen3_asr_vi_v3/eval
 """
 from __future__ import annotations
 
 import argparse
 import json
 import random
-import sys
 import time
 from pathlib import Path
 
@@ -23,18 +22,19 @@ import jiwer
 import soundfile as sf
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cs_metrics import lang_errors  # noqa: E402
-from make_jsonl import norm_text, norm_wer  # noqa: E402
-
-TAG = "<asr_text>"
+from qwen3_asr_vi.core.jsonl import read_jsonl
+from qwen3_asr_vi.core.metrics import lang_errors
+from qwen3_asr_vi.core.text import norm_text, norm_wer, transcript
 
 
-def read_jsonl(path: Path) -> list[dict]:
-    rows = [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
-    for r in rows:
-        r["ref"] = r["text"].split(TAG, 1)[-1]
-    return rows
+def load_rows(path: Path) -> list[dict]:
+    return [{**r, "ref": transcript(r["text"])} for r in read_jsonl(path)]
+
+
+def pick_dtype() -> torch.dtype:
+    if not torch.cuda.is_available():
+        return torch.float32
+    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
 
 
 def score(refs: list[str], hyps: list[str], language: str | None = "Vietnamese") -> tuple[float, float]:
@@ -49,7 +49,7 @@ def main() -> None:
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--models", nargs="+", required=True, help="repo HF hoặc thư mục checkpoint")
     ap.add_argument("--train-file", type=Path, help="để tách tập con câu chưa thấy khi train")
-    ap.add_argument("--out-dir", type=Path, default=Path("exp/qwen3_asr_vi/eval"))
+    ap.add_argument("--out-dir", type=Path, default=Path("exp/qwen3_asr_vi_v3/eval"))
     ap.add_argument("--language", default="Vietnamese", help='"auto": để model tự nhận dạng ngôn ngữ')
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--limit", type=int, default=0, help="chỉ lấy ngẫu nhiên N câu (seed 0, giống nhau giữa các model)")
@@ -59,19 +59,19 @@ def main() -> None:
 
     from qwen_asr import Qwen3ASRModel
 
-    rows = read_jsonl(args.data)
+    rows = load_rows(args.data)
     if 0 < args.limit < len(rows):
         rows = random.Random(0).sample(rows, args.limit)
     rows.sort(key=lambda r: r.get("duration", 0))  # batch các câu dài gần nhau
-    seen = {norm_text(r["ref"]) for r in read_jsonl(args.train_file)} if args.train_file else set()
+    seen = {norm_text(r["ref"]) for r in load_rows(args.train_file)} if args.train_file else set()
     unseen = [i for i, r in enumerate(rows) if norm_text(r["ref"]) not in seen]
     lang = None if args.language == "auto" else args.language
-    dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
     for m in args.models:
-        asr = Qwen3ASRModel.from_pretrained(m, dtype=dtype, device_map="cuda:0" if torch.cuda.is_available() else "cpu",
+        asr = Qwen3ASRModel.from_pretrained(m, dtype=pick_dtype(),
+                                            device_map="cuda:0" if torch.cuda.is_available() else "cpu",
                                             max_inference_batch_size=args.batch_size, max_new_tokens=256)
         hyps, t0 = [], time.time()
         for i in range(0, len(rows), args.batch_size):
@@ -106,7 +106,10 @@ def main() -> None:
         torch.cuda.empty_cache()
 
     cs = any(r.get("cs_wer") is not None for r in results)
-    fmt = lambda v: f"{v:7.2f}" if v is not None else f"{'-':>7s}"
+
+    def fmt(v) -> str:
+        return f"{v:7.2f}" if v is not None else f"{'-':>7s}"
+
     print(f"\n{'model':50s} {'WER':>7s} {'CER':>7s}" + (f" {'VI-WER':>7s} {'CS-WER':>7s}" if cs else "")
           + (f" {'WER*':>7s} {'CER*':>7s}" if seen else ""))
     for r in results:
@@ -118,7 +121,7 @@ def main() -> None:
               f"{results[0].get('n_en_words')} từ tiếng Anh trong ref")
     if seen:
         print(f"* chỉ tính {len(unseen)}/{len(rows)} câu có text không có trong train")
-    (args.out_dir / "summary.json").write_text(json.dumps(results, ensure_ascii=False, indent=2))
+    (args.out_dir / "summary.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

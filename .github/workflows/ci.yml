@@ -36,7 +36,7 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
       - name: Lint (lỗi cú pháp, tên chưa định nghĩa, import thừa)
-        run: ruff check --select E9,F63,F7,F82,F401 --target-version py310 .
+        run: ruff check .
       - name: Unit tests
         run: pytest -q
 
@@ -47,10 +47,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Notebook khớp với scripts/ (chạy build_colab_notebook.py không sinh thay đổi)
+      - name: Sinh lại notebook và so sánh
+        env:
+          PYTHONPATH: src
         run: |
-          python build_colab_notebook.py
-          git diff --exit-code notebooks/
+          python -m qwen3_asr_vi.notebooks.build_finetune
+          python -m qwen3_asr_vi.notebooks.build_demo
+          git diff --exit-code notebooks/ || { echo "::error::notebooks/ cũ: chạy lại các builder trong qwen3_asr_vi.notebooks"; exit 1; }
       - name: Shellcheck
         run: shellcheck scripts/*.sh
 
@@ -72,6 +75,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Smoke test (không cần GPU)
         run: |
-          docker run --rm qwen3-asr-vi:ci python -c "import qwen_asr, jiwer, num2words, scipy, soundfile; print('imports ok')"
-          docker run --rm qwen3-asr-vi:ci bash -n scripts/run_pipeline.sh
-          docker run --rm qwen3-asr-vi:ci ffmpeg -version
+          docker run --rm qwen3-asr-vi:ci --help
+          docker run --rm --entrypoint python qwen3-asr-vi:ci -m qwen3_asr_vi.training.train --help
+          docker run --rm --entrypoint python qwen3-asr-vi:ci -m qwen3_asr_vi.evaluation.evaluate --help
+          docker run --rm --entrypoint ffmpeg qwen3-asr-vi:ci -version
